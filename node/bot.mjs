@@ -149,17 +149,23 @@ async function placeOrder(key, state, commit8, order) {
 }
 
 async function runPhase(key, state, commit8, phase) {
-  const account = await api(key, '/v1/account');
+  // Offline dry-run (no key): assume the standard $100k paper account and a
+  // flat book so the intended orders can be inspected without any network.
+  const offline = DRY_RUN && !key;
+  const account = offline ? { equity: 100000 } : await api(key, '/v1/account');
   const equity = Number(account.equity ?? account.cash ?? 0);
   if (!(equity > 0)) throw new Error(`equity unavailable: ${JSON.stringify(account).slice(0, 200)}`);
-  if (state.startEquity === null) {
+  if (state.startEquity === null && !offline) {
     state.startEquity = equity;
     saveState(state);
   }
-  const positions = positionsBySymbol(await api(key, '/v1/positions'));
-  const dayReturn = equity / state.startEquity - 1;
+  const positions = offline
+    ? new Map()
+    : positionsBySymbol(await api(key, '/v1/positions'));
+  const startEquity = state.startEquity ?? equity;
+  const dayReturn = equity / startEquity - 1;
   console.log(
-    `phase=${phase} equity=${equity.toFixed(2)} start=${state.startEquity.toFixed(2)} ` +
+    `phase=${phase} equity=${equity.toFixed(2)} start=${startEquity.toFixed(2)} ` +
       `day=${(dayReturn * 100).toFixed(3)}% positions=${[...positions.keys()].join(',') || 'none'}`,
   );
 
@@ -213,7 +219,13 @@ async function runPhase(key, state, commit8, phase) {
 
 async function main() {
   const args = process.argv.slice(2);
-  const key = loadKey();
+  let key = null;
+  try {
+    key = loadKey();
+  } catch (err) {
+    if (!DRY_RUN) throw err;
+    console.log(`dry-run without credentials (${err.message}); using offline assumptions`);
+  }
 
   if (args.includes('--status')) {
     const account = await api(key, '/v1/account');
